@@ -99,7 +99,7 @@ async function recognize(file) {
     bitmap.close();
     const page = ctx.getImageData(0, 0, w, h);
     function start(single) {
-      const worker = (current = new Worker("./worker.js?v=b3833871", {
+      const worker = (current = new Worker("./worker.js?v=pad1", {
           type: "module",
         })),
         backends = {};

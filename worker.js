@@ -90,7 +90,7 @@ async function main({ page, ios, force, single, debug, method, tagged }) {
   const gpu = !ios && !force && !!navigator.gpu;
   let regions;
   if (method === "gnn") {
-    const { gnn } = await import("./gnn.js");
+    const { gnn } = await import("./gnn.js?v=pad1");
     regions = await gnn(page, mobile || ios, session, gpu);
   } else {
     const det = await session("ndl.onnx", gpu);

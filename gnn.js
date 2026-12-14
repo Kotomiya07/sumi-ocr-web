@@ -1,5 +1,6 @@
 // Adapted from Kotomiya07/kuzushiji-det-gnn docs/app.js at a1bae0dc98ad4c8d2f8616fba10621fa317447ad
 import "./reading_order.js";
+import { alignLeaders, expandLines } from "./margins.js";
 import { Tensor } from "./ort.webgpu.min.mjs";
 const RO = self.KuzushijiReadingOrder;
 const PAD_DIVISOR = 32;
@@ -269,7 +270,13 @@ export async function gnn(page, mobile, session, gpu) {
       ),
     ];
   }
-  if (n < 2) return n ? [region([0])] : [];
+  function regions(ordered) {
+    const raw = alignLeaders(ordered, activeBoxes)
+      .map(region)
+      .filter(([x, y, r, b]) => r > x && b > y);
+    return expandLines(raw, page.width, page.height);
+  }
+  if (n < 2) return regions(n ? [[0]] : []);
   const graph = RO.buildCharGraphAndGeo(activeBoxes, newW, newH, KNN_K);
   const charFeeds = {
     roi_pooled: {
@@ -293,7 +300,7 @@ export async function gnn(page, mobile, session, gpu) {
     MIN_LINK_PROB,
   );
   const m = chains.length;
-  if (m < 2) return chains.map(region);
+  if (m < 2) return regions(chains);
   const ci = RO.buildColumnInputs(chains, activeBoxes, newW, newH);
   const colFeeds = {
     char_h: { type: "float32", data: charHData, dims: [n, 256] },
@@ -309,13 +316,12 @@ export async function gnn(page, mobile, session, gpu) {
     },
   };
   const columns = await run("kuzushiji_col_tf.onnx", colFeeds);
-  return RO.decodeColumnOrderBeam(
+  const order = RO.decodeColumnOrderBeam(
     columns.col_trans_logits.data,
     columns.col_order_a.data,
     m,
     BEAM_WIDTH,
     PAIR_WEIGHT,
-  )
-    .map((i) => region(chains[i]))
-    .filter(([x, y, r, b]) => r > x && b > y);
+  );
+  return regions(order.map((i) => chains[i]));
 }
