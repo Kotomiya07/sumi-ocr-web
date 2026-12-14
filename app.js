@@ -92,10 +92,13 @@ async function recognize(file) {
       throw Error("画像を縮小してください");
     canvas.width = w;
     canvas.height = h;
+    canvas.style.setProperty("--page-ratio", String(w / h));
     ctx.fillStyle = "white";
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(bitmap, 0, 0);
     bitmap.close();
+    if (canvas.getBoundingClientRect().bottom > window.innerHeight)
+      canvas.scrollIntoView({ block: "start" });
     const page = ctx.getImageData(0, 0, w, h);
     function start(single) {
       const worker = (current = new Worker("./worker.js?v=b3833871", {
