@@ -314,10 +314,19 @@
         >NDL古典籍OCR-Lite</a
       >」
       <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></span
-    ><button id="about">使い方・出典</button>
+    ><button id="about">動作情報・出典</button>
   </footer>
   <dialog id="details">
     <form method="dialog"><button>閉じる</button></form>
+    <p
+      id="diagnostics"
+      style="white-space: pre-line; overflow-wrap: anywhere"
+    ></p>
+    <p>
+      COI は crossOriginIsolated（ページと推論 Worker の分離状態）です。WASM
+      は初期化後の ORT 設定値で、使用中の CPU
+      コア数ではありません。分離できない場合も1スレッドで続行します。
+    </p>
     <p>
       画像と認識結果は端末内で処理します。行検出やタグの設定を変えたら「再実行」を押してください。結果の行にカーソルを合わせると画像上の枠が強調されます。
     </p>
@@ -338,32 +347,55 @@
     <a href="ThirdPartyNotices.txt">第三者ライセンス</a>
   </dialog>
   <script>
-    // Wait for control before the first reload. Never interrupt a selected image.
     const input = document.getElementById("file");
+    const sw = navigator.serviceWorker;
+    const marker = "sumi-ocr-web:coi-reload";
+    let retried = false;
+    try {
+      retried = sessionStorage.getItem(marker) === "1";
+      sessionStorage.removeItem(marker);
+    } catch {}
+    window.coiReloaded = retried;
+    let pending = false;
+    function reloadControlled() {
+      if (!pending || !sw?.controller || !input.disabled) return;
+      try {
+        sessionStorage.setItem(marker, "1");
+      } catch {
+        return;
+      }
+      pending = false;
+      location.reload();
+    }
     if (
       window.crossOriginIsolated === false &&
-      navigator.serviceWorker &&
-      !navigator.serviceWorker.controller
+      sw &&
+      !retried &&
+      window.isSecureContext
     ) {
+      pending = true;
       input.disabled = true;
-      const statusNode = document.getElementById("status");
-      const initialMessage = statusNode.textContent;
-      statusNode.textContent =
+      const node = document.getElementById("status"),
+        previous = node.textContent;
+      node.textContent =
         "並列処理を準備しています。初回は自動で再読み込みします。";
+      sw.addEventListener("controllerchange", reloadControlled);
+      sw.ready.then(reloadControlled).catch(() => {});
       setTimeout(() => {
-        input.disabled = false;
-        statusNode.textContent = initialMessage;
+        if (pending) {
+          pending = false;
+          input.disabled = false;
+          node.textContent = previous;
+        }
       }, 5000);
     }
     window.coi = {
       coepCredentialless: () => false,
       coepDegrade: () => false,
-      doReload: async () => {
-        await navigator.serviceWorker.ready;
-        if (input.disabled) location.reload();
-      },
+      shouldRegister: () => pending && !sw?.controller,
+      doReload: reloadControlled,
     };
   </script>
   <script src="./coi-serviceworker.js"></script>
-  <script type="module" src="app.js?v=pad1"></script>
+  <script type="module" src="app.js?v=ios1"></script>
 </html>

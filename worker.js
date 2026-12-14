@@ -1,3 +1,4 @@
+import { threadPlan } from "./threads.js";
 import * as ort from "./ort.webgpu.min.mjs";
 import { config } from "./config.js?v=b3833871";
 import { detector, boxes, line, decode } from "./pixels.js";
@@ -50,6 +51,7 @@ async function session(name, gpu) {
           executionProviders: gpu ? ["webgpu", "wasm"] : ["wasm"],
         },
       );
+      if (!reported) postMessage({ effective: ort.env.wasm.numThreads });
       const out = await engine.run(inputs);
       if (!reported) {
         postMessage({ name, backend: gpu ? "WebGPU 優先" : "WASM" });
@@ -71,20 +73,21 @@ async function session(name, gpu) {
 async function main({ page, ios, force, single, debug, method, tagged }) {
   const mobile = /Android|Mobile/.test(navigator.userAgent),
     cores = navigator.hardwareConcurrency || 1;
-  let threads = 1;
-  if (
-    !ios &&
-    !single &&
-    self.crossOriginIsolated &&
-    self.SharedArrayBuffer &&
-    WebAssembly.validate(
-      new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 5, 4, 1, 3, 1, 1]),
-    )
-  )
-    threads = Math.min(
-      cores,
-      mobile ? (navigator.deviceMemory >= 6 ? 2 : 1) : 4,
-    );
+  const isolated = self.crossOriginIsolated === true,
+    shared = typeof SharedArrayBuffer !== "undefined";
+  const [threads, reason] = threadPlan({
+    ios,
+    mobile,
+    single,
+    isolated,
+    shared,
+    cores,
+    memory: navigator.deviceMemory,
+    nested: typeof Worker === "function",
+  });
+  postMessage({ plan: { threads, reason, isolated, shared, cores, ios } });
+  // ORT also tests SAB messaging and WASM atomic instructions at initialization.
+  if (threads > 1) ort.env.wasm.initTimeout = 20000;
   ort.env.wasm.numThreads = threads;
   ort.env.wasm.wasmPaths = new URL("./", location.href).href;
   const gpu = !ios && !force && !!navigator.gpu;
@@ -101,7 +104,7 @@ async function main({ page, ios, force, single, debug, method, tagged }) {
     regions = boxes(dets.data, page.width, page.height);
     await det.release();
   }
-  postMessage({ regions, threads });
+  postMessage({ regions });
   if (regions.length) {
     const vocab = JSON.parse(
         new TextDecoder().decode(await asset("vocab.json")),

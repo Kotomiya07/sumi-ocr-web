@@ -7,6 +7,27 @@ const ios =
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const force = params.get("wasm") === "1" || params.get("webgpu") === "0",
   debug = params.has("debug");
+const pageCOI = window.crossOriginIsolated === true;
+function diagnostics(plan, effective, retry) {
+  const sw = navigator.serviceWorker;
+  const reason =
+    effective === 1 && plan?.threads > 1
+      ? "ORT が共有メモリ・WASM スレッド検査で縮退"
+      : plan?.reason;
+  $("diagnostics").textContent = [
+    `crossOriginIsolated　ページ ${pageCOI} / Worker ${plan?.isolated ?? "未実行"}`,
+    `Service Worker　${sw?.controller ? "制御中" : sw ? "未制御" : "利用不可"}　初回自動再読込 ${window.coiReloaded ? "あり" : "なし"}`,
+    plan &&
+      `iOS ${plan.ios} / 論理コア ${plan.cores} / SharedArrayBuffer ${plan.shared}`,
+    plan && `WASM 要求 ${plan.threads} / ORT 初期化後 ${effective ?? "待機中"}`,
+    reason,
+    retry && `再試行前のエラー　${retry}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return `COI ${pageCOI}/${plan?.isolated ?? "…"}　WASM ${effective ?? "…"} スレッド${reason ? "（" + reason + "）" : ""}`;
+}
+$("runtime").textContent = diagnostics();
 let selected;
 const sizes = () => {
   const mb =
@@ -75,7 +96,7 @@ async function recognize(file) {
   $("problem").textContent = $("copied").textContent = "";
   $("tagCopy").disabled = $("plainCopy").disabled = true;
   $("rows").replaceChildren();
-  $("runtime").textContent = "";
+  $("runtime").textContent = diagnostics();
   canvas.height = 0;
   $("stop").disabled = false;
   $("clear").disabled = true;
@@ -98,8 +119,9 @@ async function recognize(file) {
     ctx.drawImage(bitmap, 0, 0);
     bitmap.close();
     const page = ctx.getImageData(0, 0, w, h);
-    function start(single) {
-      const worker = (current = new Worker("./worker.js?v=pad1", {
+    function start(single, retry) {
+      let plan, effective;
+      const worker = (current = new Worker("./worker.js?v=ios1", {
           type: "module",
         })),
         backends = {};
@@ -109,7 +131,12 @@ async function recognize(file) {
       function fail(message) {
         if (worker !== current) return;
         worker.terminate();
-        if (!single && !ios && !/HTTP|fetch/.test(message)) start(true);
+        if (
+          !single &&
+          (!ios || plan?.threads > 1) &&
+          !/HTTP|fetch/.test(message)
+        )
+          start(true, message);
         else finish(message);
       }
       worker.onerror = (e) => fail(e.message || "Worker エラー");
@@ -121,9 +148,10 @@ async function recognize(file) {
             `タグ付き認識を停止し、平文のみ続行します。${d.arError}`;
         if (d.message) $("status").textContent = d.message;
         if (d.name) backends[d.name] = d.backend;
-        if (d.threads) backends.threads = d.threads;
+        if (d.plan) plan = d.plan;
+        if (d.effective) effective = d.effective;
         $("runtime").textContent =
-          `検出 ${backends[method === "gnn" ? "kuzushiji_det_w8_dq.onnx" : "ndl.onnx"] || "…"}　認識 ${backends["sumi.onnx"] || "…"}${tagged ? `　AR ${backends["ar_step.onnx"] || "…"}` : ""}　WASM ${backends.threads || "…"} スレッド`;
+          `検出 ${backends[method === "gnn" ? "kuzushiji_det_w8_dq.onnx" : "ndl.onnx"] || "…"}　認識 ${backends["sumi.onnx"] || "…"}${tagged ? `　AR ${backends["ar_step.onnx"] || "…"}` : ""}　${diagnostics(plan, effective, retry)}`;
         if (d.regions) {
           function draw(active) {
             ctx.putImageData(page, 0, 0);
