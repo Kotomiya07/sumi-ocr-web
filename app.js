@@ -12,7 +12,7 @@ const sizes = () => {
   const mb =
     ($("method").value === "gnn" ? 160 : 131) + ($("tagged").checked ? 217 : 0);
   $("status").textContent =
-    `初回のモデル取得は約${mb} MBです。${selected ? "設定変更後は「同じ画像で再実行」を押してください。" : ""}`;
+    `初回のモデル取得は約${mb} MBです。${selected ? "設定変更後は「再実行」を押してください。" : ""}`;
 };
 $("method").onchange = $("tagged").onchange = sizes;
 for (const [id, key] of [
@@ -97,8 +97,6 @@ async function recognize(file) {
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(bitmap, 0, 0);
     bitmap.close();
-    if (canvas.getBoundingClientRect().bottom > window.innerHeight)
-      canvas.scrollIntoView({ block: "start" });
     const page = ctx.getImageData(0, 0, w, h);
     function start(single) {
       const worker = (current = new Worker("./worker.js?v=b3833871", {
@@ -213,3 +211,5 @@ async function recognize(file) {
     if (id === serial) finish(String(e));
   }
 }
+
+$("about").onclick = () => $("details").showModal();
