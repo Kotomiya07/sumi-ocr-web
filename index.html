@@ -39,7 +39,40 @@
     label:focus-within {
       outline: 3px solid orange;
     }
-    input {
+    select {
+      font: inherit;
+      padding: 0.4em;
+      background: white;
+      border: 1px solid #125c55;
+      border-radius: 5px;
+    }
+    .options {
+      display: flex;
+      gap: 1rem;
+      flex-wrap: wrap;
+      align-items: center;
+      margin: 1em 0;
+    }
+    .options label {
+      background: none;
+      color: inherit;
+      padding: 0;
+    }
+    .result {
+      white-space: pre-wrap;
+      display: block;
+    }
+    .tag {
+      color: #125c55;
+      border-left: 3px solid #b0cfc4;
+      padding-left: 8px;
+      margin-top: 0.4em;
+    }
+    .warning,
+    #problem {
+      color: #a24013;
+    }
+    #file {
       position: absolute;
       opacity: 0;
       width: 1px;
@@ -89,30 +122,57 @@
   <p>
     古典籍のページから行を検出し、平文に翻刻します。画像と認識結果は端末内で処理します。
   </p>
+  <div class="options">
+    <label
+      >行検出
+      <select id="method">
+        <option value="ndl">NDL Lite</option>
+        <option value="gnn">det-gnn（読み順推定）</option>
+      </select></label
+    >
+    <label
+      ><input type="checkbox" id="tagged" /> タグ付きも認識（AR・追加約217
+      MB）</label
+    >
+  </div>
   <label
     >画像を選ぶ<input
       id="file"
       type="file"
       accept="image/jpeg,image/png,image/webp"
   /></label>
+  <button id="again" disabled>同じ画像で再実行</button>
   <button id="stop" disabled>中止</button>
   <button id="clear">モデルを削除</button>
   <p id="status" role="status">
     初回はモデルと語彙を約131 MB ダウンロードします。
   </p>
   <small id="runtime"></small>
+  <div id="problem" role="alert"></div>
+  <div class="options">
+    <button id="plainCopy" disabled>平文をコピー</button
+    ><button id="tagCopy" disabled>タグ付きをコピー</button
+    ><small role="status" id="copied"></small>
+  </div>
   <main>
     <canvas id="page" width="1" height="0"></canvas>
     <ol id="rows"></ol>
   </main>
   <footer>
-    行順は右から左への推定です。段組や割書では順序が変わることがあります。<br />行検出　国立国会図書館「<a
+    NDL Lite は右から左、<a
+      href="https://github.com/Kotomiya07/kuzushiji-det-gnn"
+      >det-gnn</a
+    >
+    は文字の連結と列順から行順を推定します。平文とタグ付きは独立した予測です。段組や割書では順序が変わることがあります。<br />行検出　国立国会図書館「<a
       href="https://github.com/ndl-lab/ndlkotenocr-lite/tree/0f80dcef7a605032ec1c784689c69969013a43ae"
       >NDL古典籍OCR-Lite</a
     >」
     <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a
     >（公式ONNXは変更なし。前後処理を移植し、行順推定とSumi-OCRを追加）<br />認識　Sumi-OCR
-    PLE 1倍・epoch 30・CTC　／　<a href="ORT-LICENSE.txt">ONNX Runtime Web</a> ·
+    PLE 1倍・epoch 30・CTC / AR　／　<a href="ORT-LICENSE.txt"
+      >ONNX Runtime Web</a
+    >
+    ·
     <a href="ThirdPartyNotices.txt">第三者ライセンス</a>
   </footer>
   <script>
@@ -143,5 +203,5 @@
     };
   </script>
   <script src="./coi-serviceworker.js"></script>
-  <script type="module" src="app.js"></script>
+  <script type="module" src="app.js?v=b3833871"></script>
 </html>

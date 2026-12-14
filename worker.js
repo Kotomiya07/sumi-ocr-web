@@ -1,5 +1,5 @@
 import * as ort from "./ort.webgpu.min.mjs";
-import { config } from "./config.js";
+import { config } from "./config.js?v=b3833871";
 import { detector, boxes, line, decode } from "./pixels.js";
 const status = (message) => postMessage({ message });
 async function hash(data) {
@@ -40,14 +40,21 @@ async function asset(name) {
 async function session(name, gpu) {
   status(`${name} を読み込み中`);
   const bytes = await asset(name);
-  let engine;
+  let engine,
+    reported = false;
   async function run(inputs) {
     try {
-      engine ??= await ort.InferenceSession.create(bytes.slice(), {
-        executionProviders: gpu ? ["webgpu", "wasm"] : ["wasm"],
-      });
+      engine ??= await ort.InferenceSession.create(
+        gpu ? bytes.slice() : bytes,
+        {
+          executionProviders: gpu ? ["webgpu", "wasm"] : ["wasm"],
+        },
+      );
       const out = await engine.run(inputs);
-      postMessage({ name, backend: gpu ? "WebGPU 優先" : "WASM" });
+      if (!reported) {
+        postMessage({ name, backend: gpu ? "WebGPU 優先" : "WASM" });
+        reported = true;
+      }
       return out;
     } catch (e) {
       if (!gpu) throw e;
@@ -55,12 +62,13 @@ async function session(name, gpu) {
       await engine?.release().catch(() => {});
       engine = null;
       gpu = false;
+      reported = false;
       return run(inputs);
     }
   }
   return { run, release: () => engine.release() };
 }
-async function main({ page, ios, force, single, debug }) {
+async function main({ page, ios, force, single, debug, method, tagged }) {
   const mobile = /Android|Mobile/.test(navigator.userAgent),
     cores = navigator.hardwareConcurrency || 1;
   let threads = 1;
@@ -80,25 +88,33 @@ async function main({ page, ios, force, single, debug }) {
   ort.env.wasm.numThreads = threads;
   ort.env.wasm.wasmPaths = new URL("./", location.href).href;
   const gpu = !ios && !force && !!navigator.gpu;
-  const det = await session("ndl.onnx", gpu);
-  status("行を検出中");
-  const { dets } = await det.run({
-    input: new ort.Tensor("float32", detector(page), [1, 3, 1024, 1024]),
-  });
-  const regions = boxes(dets.data, page.width, page.height);
-  await det.release();
+  let regions;
+  if (method === "gnn") {
+    const { gnn } = await import("./gnn.js");
+    regions = await gnn(page, mobile || ios, session, gpu);
+  } else {
+    const det = await session("ndl.onnx", gpu);
+    status("行を検出中");
+    const { dets } = await det.run({
+      input: new ort.Tensor("float32", detector(page), [1, 3, 1024, 1024]),
+    });
+    regions = boxes(dets.data, page.width, page.height);
+    await det.release();
+  }
   postMessage({ regions, threads });
   if (regions.length) {
     const vocab = JSON.parse(
         new TextDecoder().decode(await asset("vocab.json")),
       ),
       rec = await session("sumi.onnx", gpu);
+    let generate, arError;
     for (const [index, box] of regions.entries()) {
       status(`認識中　${index + 1} / ${regions.length}`);
       const crop = line(page, box);
       if (!crop) {
         postMessage({
           index,
+          skipped: true,
           text: "幅が上限を超えました。行を分割してください。",
         });
         continue;
@@ -114,6 +130,19 @@ async function main({ page, ios, force, single, debug }) {
         text: decode(ids, vocab),
         ...(debug ? { ids, width: W, pixels: await hash(pixels) } : {}),
       });
+      if (tagged && !arError) {
+        try {
+          generate ??= await (
+            await import("./ar.js")
+          ).decoder(asset, session, status);
+          status(`タグ付き認識中　${index + 1} / ${regions.length}`);
+          postMessage({ index, ...(await generate(out.memory, debug)) });
+        } catch (e) {
+          arError = String(e);
+          postMessage({ arError });
+        }
+      }
+      out.memory.dispose();
     }
     await rec.release();
   }
