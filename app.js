@@ -7,6 +7,8 @@ const ios =
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const force = params.get("wasm") === "1" || params.get("webgpu") === "0",
   debug = params.has("debug");
+const threadMode = $("threadMode");
+if (params.get("wasmThreads") === "4") threadMode.value = "4";
 const pageCOI = window.crossOriginIsolated === true;
 function diagnostics(plan, effective, retry) {
   const sw = navigator.serviceWorker;
@@ -36,6 +38,13 @@ const sizes = () => {
     `初回のモデル取得は約${mb} MBです。${selected ? "設定変更後は「再実行」を押してください。" : ""}`;
 };
 $("method").onchange = $("tagged").onchange = sizes;
+threadMode.onchange = () => {
+  const url = new URL(location.href);
+  if (threadMode.value === "4") url.searchParams.set("wasmThreads", "4");
+  else url.searchParams.delete("wasmThreads");
+  history.replaceState(null, "", url);
+  $("status").textContent = `WASM設定を変更しました。${selected ? "「再実行」で適用します。" : ""}`;
+};
 for (const [id, key] of [
   ["plainCopy", "plain"],
   ["tagCopy", "tag"],
@@ -232,6 +241,7 @@ async function recognize(file) {
         force: force || single,
         single,
         debug,
+        trialFour: threadMode.value === "4",
       });
     }
     start(false);

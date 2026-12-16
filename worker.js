@@ -70,7 +70,7 @@ async function session(name, gpu) {
   }
   return { run, release: () => engine.release() };
 }
-async function main({ page, ios, force, single, debug, method, tagged }) {
+async function main({ page, ios, force, single, debug, method, tagged, trialFour }) {
   const mobile = /Android|Mobile/.test(navigator.userAgent),
     cores = navigator.hardwareConcurrency || 1;
   const isolated = self.crossOriginIsolated === true,
@@ -84,6 +84,7 @@ async function main({ page, ios, force, single, debug, method, tagged }) {
     cores,
     memory: navigator.deviceMemory,
     nested: typeof Worker === "function",
+    trialFour,
   });
   postMessage({ plan: { threads, reason, isolated, shared, cores, ios } });
   // ORT also tests SAB messaging and WASM atomic instructions at initialization.
