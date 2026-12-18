@@ -67,24 +67,40 @@ export function stageBackendPlan({
 }
 
 export function stageWebGpuOptions({ stage, mobile = false } = {}) {
-  if (!mobile) return {};
-  const options = { storageBufferCacheMode: "lazyRelease" };
-  if (stage === "det-gnn") options.preferredLayout = "NHWC";
-  return options;
+  if (!mobile || stage !== "det-gnn") return {};
+  return { storageBufferCacheMode: "lazyRelease", preferredLayout: "NHWC" };
+}
+
+export function stageWebGpuAttemptOptions({ stage, mobile = false } = {}) {
+  const adjusted = stageWebGpuOptions({ stage, mobile });
+  return Object.keys(adjusted).length ? [adjusted, {}] : [{}];
 }
 
 export function gpuRequiredLimits({
   maxBufferSize = 0,
   maxStorageBufferBindingSize = 0,
+  adapterLimits = {},
 } = {}) {
+  const clamp = (name, value) =>
+    Math.min(
+      Number(value) || 0,
+      Number(adapterLimits[name]) || Number.POSITIVE_INFINITY,
+      MAX_GPU_BUFFER_BYTES,
+    );
   return Object.fromEntries(
     Object.entries({ maxBufferSize, maxStorageBufferBindingSize })
-      .map(([name, value]) => [
-        name,
-        Math.min(Number(value) || 0, MAX_GPU_BUFFER_BYTES),
-      ])
+      .map(([name, value]) => [name, clamp(name, value)])
       .filter(([, value]) => value > 0),
   );
+}
+
+export function summarizeError(error, maxLength = 240) {
+  const text =
+    error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  const compact = text.replace(/\s+/g, " ").trim();
+  return compact.length > maxLength
+    ? `${compact.slice(0, maxLength - 1)}…`
+    : compact;
 }
 
 export function fallbackBackend(backend) {

@@ -7,7 +7,9 @@ import {
   markStageAttempt,
   stageBackendPlan,
   stageMarkerKey,
+  stageWebGpuAttemptOptions,
   stageWebGpuOptions,
+  summarizeError,
 } from "./backend.js";
 
 assert.equal(backendModeFromParams(new URLSearchParams()), "auto");
@@ -49,9 +51,23 @@ assert.deepEqual(stageWebGpuOptions({ stage: "det-gnn", mobile: true }), {
   storageBufferCacheMode: "lazyRelease",
   preferredLayout: "NHWC",
 });
-assert.deepEqual(stageWebGpuOptions({ stage: "det-gnn-char", mobile: true }), {
-  storageBufferCacheMode: "lazyRelease",
-});
+assert.deepEqual(
+  stageWebGpuAttemptOptions({ stage: "det-gnn", mobile: true }),
+  [
+    {
+      storageBufferCacheMode: "lazyRelease",
+      preferredLayout: "NHWC",
+    },
+    {},
+  ],
+);
+assert.deepEqual(stageWebGpuAttemptOptions({ stage: "ctc", mobile: true }), [
+  {},
+]);
+assert.deepEqual(
+  stageWebGpuOptions({ stage: "det-gnn-char", mobile: true }),
+  {},
+);
 assert.deepEqual(stageWebGpuOptions({ stage: "det-gnn", mobile: false }), {});
 assert.deepEqual(
   gpuRequiredLimits({
@@ -62,6 +78,24 @@ assert.deepEqual(
     maxBufferSize: 512 * 1024 * 1024,
     maxStorageBufferBindingSize: 256 * 1024 * 1024,
   },
+);
+assert.deepEqual(
+  gpuRequiredLimits({
+    maxBufferSize: 512 * 1024 * 1024,
+    maxStorageBufferBindingSize: 512 * 1024 * 1024,
+    adapterLimits: {
+      maxBufferSize: 128 * 1024 * 1024,
+      maxStorageBufferBindingSize: 64 * 1024 * 1024,
+    },
+  }),
+  {
+    maxBufferSize: 128 * 1024 * 1024,
+    maxStorageBufferBindingSize: 64 * 1024 * 1024,
+  },
+);
+assert.equal(
+  summarizeError(new TypeError("Importing a module script failed.")),
+  "TypeError: Importing a module script failed.",
 );
 
 const data = new Map();

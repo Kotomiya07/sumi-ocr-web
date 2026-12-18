@@ -34,7 +34,7 @@ const threadMode = $("threadMode"),
 backendSelect.value = backendMode;
 if (params.get("wasmThreads") === "4") threadMode.value = "4";
 const pageCOI = window.crossOriginIsolated === true;
-function diagnostics(plan, effective, retry, capability) {
+function diagnostics(plan, effective, retry, capability, stageFailures = {}) {
   const sw = navigator.serviceWorker;
   const limitText = capability?.deviceLimits
     ? ` / maxBuffer ${Math.round(capability.deviceLimits.maxBufferSize / 1048576)} MiB / maxStorage ${Math.round(capability.deviceLimits.maxStorageBufferBindingSize / 1048576)} MiB`
@@ -50,6 +50,10 @@ function diagnostics(plan, effective, retry, capability) {
       `iOS ${plan.ios} / 論理コア ${plan.cores} / SharedArrayBuffer ${plan.shared}`,
     plan && `WASM 要求 ${plan.threads} / ORT 初期化後 ${effective ?? "待機中"}`,
     `WebGPU設定 ${backendSelect.value} / 能力 ${capability?.available ?? "待機中"}${capability?.reason ? `（${capability.reason}）` : ""}${limitText}`,
+    Object.keys(stageFailures).length &&
+      `WebGPU段別エラー　${Object.entries(stageFailures)
+        .map(([stage, reason]) => `${stage}: ${reason}`)
+        .join(" / ")}`,
     reason,
     retry && `再試行前のエラー　${retry}`,
   ]
@@ -194,7 +198,8 @@ async function recognize(file) {
           type: "module",
         })),
         metrics = {},
-        stageReasons = {};
+        stageReasons = {},
+        stageFailures = {};
       let capability;
       $("rows").replaceChildren();
       ctx.putImageData(page, 0, 0);
@@ -214,10 +219,24 @@ async function recognize(file) {
           worker.postMessage({ stageReady: d.id });
           updateGpuRetry();
         }
-        if (d.stageSuccess || d.stageFailure) {
-          const stage = d.stageSuccess || d.stageFailure;
+        if (d.stageSuccess || d.stageFallbackSuccess) {
+          const stage = d.stageSuccess || d.stageFallbackSuccess;
           clearStageMarker(markerStorage, stage);
           updateGpuRetry();
+        }
+        if (d.stageFailure) {
+          const previous = stageFailures[d.stageFailure];
+          stageFailures[d.stageFailure] = previous
+            ? `${previous} → ${d.reason}`
+            : d.reason;
+          stageReasons[d.stageFailure] = stageFailures[d.stageFailure];
+        }
+        if (d.stageRetry) {
+          stageReasons[d.stageRetry] = `${
+            stageFailures[d.stageRetry] ?? ""
+          }${stageFailures[d.stageRetry] ? " / " : ""}${d.reason}（試行${
+            (d.attempt ?? 0) + 1
+          }）`;
         }
         if (d.stageBlocked) {
           stageReasons[d.stageBlocked] = d.reason;
@@ -252,7 +271,7 @@ async function recognize(file) {
             : "",
           fmt("ctc", "認識"),
           tagged ? fmt("ar", "AR") : "",
-          diagnostics(plan, effective, retry, capability),
+          diagnostics(plan, effective, retry, capability, stageFailures),
         ]
           .filter(Boolean)
           .join("　");

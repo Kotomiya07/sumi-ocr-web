@@ -3,9 +3,11 @@ import * as ort from "./ort.webgpu.v1.31.1.mjs";
 import { config } from "./config.js?v=b3833871";
 import { detector, boxes, line, decode } from "./pixels.js";
 import {
+  MAX_GPU_BUFFER_BYTES,
   gpuRequiredLimits,
   stageBackendPlan,
-  stageWebGpuOptions,
+  stageWebGpuAttemptOptions,
+  summarizeError,
 } from "./backend.js";
 const status = (message) => postMessage({ message });
 const pendingStageAcks = new Map();
@@ -69,32 +71,22 @@ async function gpuCapability() {
       maxStorageBufferBindingSize:
         adapter.limits?.maxStorageBufferBindingSize ?? 0,
     };
-    const requiredLimits = gpuRequiredLimits(adapterLimits);
-    let device;
-    let limitReason = "adapter上限でWebGPU deviceを取得しました";
-    try {
-      device = await adapter.requestDevice({ requiredLimits });
-    } catch (e) {
-      limitReason = `adapter上限要求に失敗し既定limitsで再試行しました: ${String(e)}`;
-      device = await adapter.requestDevice();
-    }
-    const deviceLimits = {
-      maxBufferSize: device.limits?.maxBufferSize ?? 0,
-      maxStorageBufferBindingSize:
-        device.limits?.maxStorageBufferBindingSize ?? 0,
-    };
-    device.lost.then((info) => {
-      postMessage({
-        gpuDeviceLost: info?.message || "WebGPU device lost",
-      });
+    const requiredLimits = gpuRequiredLimits({
+      maxBufferSize: MAX_GPU_BUFFER_BYTES,
+      maxStorageBufferBindingSize: MAX_GPU_BUFFER_BYTES,
+      adapterLimits,
     });
+    // ORT 1.31.1 creates and owns its WebGPU device from this adapter. Creating
+    // a second device here and passing it as an EP option can split ORT's
+    // backend state across devices, so keep the clamped values diagnostic-only.
+    ort.env.webgpu.adapter = adapter;
     return {
-      device,
       info: {
         available: true,
-        reason: limitReason,
+        reason:
+          "ORT 1.31.1がadapterからdeviceを作成します。アプリ計算の要求上限はadapter内にクランプ済みです",
         adapterLimits,
-        deviceLimits,
+        deviceLimits: adapterLimits,
         maxRequestedBufferSize: requiredLimits.maxBufferSize ?? 0,
         maxRequestedStorageBufferBindingSize:
           requiredLimits.maxStorageBufferBindingSize ?? 0,
@@ -133,11 +125,14 @@ async function session(
     engine,
     attempted = false,
     reported = false,
-    totalMs = 0;
-  const webgpuOptions = stageWebGpuOptions({
+    totalMs = 0,
+    webgpuAttempt = 0;
+  const webgpuAttempts = stageWebGpuAttemptOptions({
     stage,
     mobile: Boolean(gpuContext?.mobile),
   });
+  const gpuAttempted = plans[0] === "webgpu";
+  const webgpuOptions = webgpuAttempts[0];
   if (plans[0] === "webgpu" && Object.keys(webgpuOptions).length) {
     postMessage({
       stageConfig: {
@@ -148,14 +143,13 @@ async function session(
       },
     });
   }
-  async function createEngine(kind) {
+  async function createEngine(kind, options = {}) {
     if (kind === "webgpu") {
       return ort.InferenceSession.create(bytes, {
         executionProviders: [
           {
             name: "webgpu",
-            device: gpuContext.device,
-            ...webgpuOptions,
+            ...options,
           },
         ],
       });
@@ -176,57 +170,95 @@ async function session(
       attempted = true;
       await stageReady(stage, `${stage}-${++nextStageAck}`);
     }
-    const inputs = makeInputs(),
-      started = performance.now();
-    try {
-      engine ??= await createEngine(backend);
-      if (!reported && backend === "wasm" && blocked) {
-        postMessage({
-          stageBlocked: stage,
-          reason: "前回のWebGPU試行後に再読み込みされたためWASM固定",
-        });
-        reported = true;
-      }
-      const out = await engine.run(inputs),
-        elapsed = performance.now() - started;
-      totalMs += elapsed;
-      if (backend === "webgpu" && !reported) {
-        postMessage({ stageSuccess: stage });
-        reported = true;
-      }
-      if (report) postMessage({ metric: { stage, backend, elapsed: totalMs } });
-      return out;
-    } catch (e) {
-      if (backend !== "webgpu") throw e;
-      postMessage({
-        stageFailure: stage,
-        reason: String(e),
-      });
-      await Promise.resolve(engine?.release?.()).catch(() => {});
-      engine = null;
-      backend = "wasm";
-      reported = false;
-      status(`${name} のWebGPUに失敗したためWASMで再実行中`);
-      const fallbackInputs = makeInputs(),
-        fallbackStarted = performance.now();
+    while (backend === "webgpu") {
+      const inputs = makeInputs(),
+        started = performance.now(),
+        options = webgpuAttempts[webgpuAttempt];
+      let phase = "セッション作成";
       try {
-        engine = await createEngine("wasm");
-        const out = await engine.run(fallbackInputs),
-          elapsed = performance.now() - fallbackStarted;
+        engine ??= await createEngine("webgpu", options);
+        if (!reported && blocked) {
+          postMessage({
+            stageBlocked: stage,
+            reason: "前回のWebGPU試行後に再読み込みされたためWASM固定",
+          });
+          reported = true;
+        }
+        phase = "初回run";
+        const out = await engine.run(inputs),
+          elapsed = performance.now() - started;
         totalMs += elapsed;
+        if (!reported) {
+          postMessage({ stageSuccess: stage });
+          reported = true;
+        }
         if (report)
           postMessage({
             metric: {
               stage,
-              backend: "wasm",
+              backend,
               elapsed: totalMs,
-              fallback: true,
+              webgpuAttempt,
             },
           });
         return out;
-      } catch (fallbackError) {
-        throw fallbackError;
+      } catch (e) {
+        if (backend !== "webgpu") throw e;
+        const reason = `${phase}: ${summarizeError(e)}`;
+        postMessage({
+          stageFailure: stage,
+          attempt: webgpuAttempt,
+          reason,
+          adjusted: Object.keys(options).length > 0,
+        });
+        await Promise.resolve(engine?.release?.()).catch(() => {});
+        engine = null;
+        if (webgpuAttempt + 1 < webgpuAttempts.length) {
+          webgpuAttempt++;
+          postMessage({
+            stageRetry: stage,
+            attempt: webgpuAttempt,
+            reason: "調整済み設定を外した素のWebGPU設定で再試行",
+          });
+          status(`${name} のWebGPU調整設定に失敗したため素の設定で再試行中`);
+          continue;
+        }
+        backend = "wasm";
+        reported = false;
+        status(`${name} のWebGPUに失敗したためWASMで再実行中`);
+        break;
       }
+    }
+    const fallbackInputs = makeInputs(),
+      fallbackStarted = performance.now();
+    try {
+      engine = await createEngine("wasm");
+      const out = await engine.run(fallbackInputs),
+        elapsed = performance.now() - fallbackStarted;
+      totalMs += elapsed;
+      if (report)
+        postMessage({
+          metric: {
+            stage,
+            backend: "wasm",
+            elapsed: totalMs,
+            fallback: gpuAttempted,
+          },
+        });
+      if (gpuAttempted) {
+        postMessage({
+          stageFallbackSuccess: stage,
+          reason: "WebGPU設定を全て試行後にWASMで完了",
+        });
+      } else if (!reported && blocked) {
+        postMessage({
+          stageBlocked: stage,
+          reason: "前回のWebGPU試行後に再読み込みされたためWASM固定",
+        });
+      }
+      return out;
+    } catch (fallbackError) {
+      throw fallbackError;
     }
   }
   return {
@@ -286,7 +318,6 @@ async function main({
     !single && backendMode !== "wasm" && gpuProbe.info.available === true;
   const gpuContext = {
     ...gpuProbe.info,
-    device: gpuProbe.device,
     available: gpu,
     mobile,
   };
