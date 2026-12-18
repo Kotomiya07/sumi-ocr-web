@@ -1,7 +1,7 @@
 // Adapted from Kotomiya07/kuzushiji-det-gnn docs/app.js at a1bae0dc98ad4c8d2f8616fba10621fa317447ad
 import "./reading_order.js";
 import { alignLeaders, expandLines } from "./margins.js";
-import { Tensor } from "./ort.webgpu.min.mjs";
+import { Tensor } from "./ort.webgpu.v1.31.1.mjs";
 const RO = self.KuzushijiReadingOrder;
 const PAD_DIVISOR = 32;
 const DET_STRIDE = 4;

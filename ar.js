@@ -1,4 +1,4 @@
-import { Tensor } from "./ort.webgpu.min.mjs";
+import { Tensor } from "./ort.webgpu.v1.31.1.mjs";
 const mask = (1n << 63n) - 1n;
 function slot(key, layer, order, head, count) {
   let z =
