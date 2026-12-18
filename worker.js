@@ -323,7 +323,7 @@ async function main({
   };
   let regions;
   if (method === "gnn") {
-    const { gnn } = await import("./gnn.js?v=webgpu6-ort1311");
+    const { gnn } = await import("./gnn.js?v=webgpu7-ort1311");
     regions = await gnn(
       page,
       mobile || ios,
@@ -378,7 +378,7 @@ async function main({
       if (tagged && !arError) {
         try {
           generate ??= await (
-            await import("./ar.js?v=webgpu6-ort1311")
+            await import("./ar.js?v=webgpu7-ort1311")
           ).decoder(asset, session, status);
           status(`タグ付き認識中　${index + 1} / ${regions.length}`);
           const taggedResult = await generate(out.memory, debug);
