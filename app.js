@@ -180,7 +180,7 @@ async function recognize(file) {
     const page = ctx.getImageData(0, 0, w, h);
     function start(single, retry) {
       let plan, effective;
-      const worker = (current = new Worker("./worker.js?v=webgpu2", {
+      const worker = (current = new Worker("./worker.js?v=webgpu3", {
           type: "module",
         })),
         metrics = {};

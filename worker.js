@@ -83,7 +83,7 @@ async function session(
     reported = false,
     totalMs = 0;
   async function createEngine(kind) {
-    return ort.InferenceSession.create(bytes.slice(), {
+    return ort.InferenceSession.create(bytes, {
       executionProviders: kind === "webgpu" ? ["webgpu"] : ["wasm"],
     });
   }
@@ -192,7 +192,7 @@ async function main({
   const gpu = !single && backendMode !== "wasm" && capability.available;
   let regions;
   if (method === "gnn") {
-    const { gnn } = await import("./gnn.js?v=webgpu2");
+    const { gnn } = await import("./gnn.js?v=webgpu3");
     regions = await gnn(page, mobile || ios, session, gpu, blockedStages);
   } else {
     const det = await session(
@@ -247,7 +247,7 @@ async function main({
       if (tagged && !arError) {
         try {
           generate ??= await (
-            await import("./ar.js?v=webgpu2")
+            await import("./ar.js?v=webgpu3")
           ).decoder(asset, session, status);
           status(`タグ付き認識中　${index + 1} / ${regions.length}`);
           const taggedResult = await generate(out.memory, debug);
