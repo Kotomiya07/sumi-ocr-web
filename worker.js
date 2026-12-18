@@ -2,7 +2,11 @@ import { threadPlan } from "./threads.js";
 import * as ort from "./ort.webgpu.min.mjs";
 import { config } from "./config.js?v=b3833871";
 import { detector, boxes, line, decode } from "./pixels.js";
-import { stageBackendPlan, stageWasmPolicy } from "./backend.js";
+import {
+  gpuRequiredLimits,
+  stageBackendPlan,
+  stageWebGpuOptions,
+} from "./backend.js";
 const status = (message) => postMessage({ message });
 const pendingStageAcks = new Map();
 let nextStageAck = 0;
@@ -43,16 +47,64 @@ async function asset(name) {
 }
 async function gpuCapability() {
   if (!navigator.gpu?.requestAdapter)
-    return { available: false, reason: "WorkerでWebGPU APIが利用できません" };
+    return {
+      device: null,
+      info: { available: false, reason: "WorkerでWebGPU APIが利用できません" },
+    };
   try {
     const adapter = await navigator.gpu.requestAdapter({
       powerPreference: "high-performance",
     });
-    return adapter
-      ? { available: true, reason: "adapterを取得できました" }
-      : { available: false, reason: "利用可能なWebGPU adapterがありません" };
+    if (!adapter) {
+      return {
+        device: null,
+        info: {
+          available: false,
+          reason: "利用可能なWebGPU adapterがありません",
+        },
+      };
+    }
+    const adapterLimits = {
+      maxBufferSize: adapter.limits?.maxBufferSize ?? 0,
+      maxStorageBufferBindingSize:
+        adapter.limits?.maxStorageBufferBindingSize ?? 0,
+    };
+    const requiredLimits = gpuRequiredLimits(adapterLimits);
+    let device;
+    let limitReason = "adapter上限でWebGPU deviceを取得しました";
+    try {
+      device = await adapter.requestDevice({ requiredLimits });
+    } catch (e) {
+      limitReason = `adapter上限要求に失敗し既定limitsで再試行しました: ${String(e)}`;
+      device = await adapter.requestDevice();
+    }
+    const deviceLimits = {
+      maxBufferSize: device.limits?.maxBufferSize ?? 0,
+      maxStorageBufferBindingSize:
+        device.limits?.maxStorageBufferBindingSize ?? 0,
+    };
+    device.lost.then((info) => {
+      postMessage({
+        gpuDeviceLost: info?.message || "WebGPU device lost",
+      });
+    });
+    return {
+      device,
+      info: {
+        available: true,
+        reason: limitReason,
+        adapterLimits,
+        deviceLimits,
+        maxRequestedBufferSize: requiredLimits.maxBufferSize ?? 0,
+        maxRequestedStorageBufferBindingSize:
+          requiredLimits.maxStorageBufferBindingSize ?? 0,
+      },
+    };
   } catch (e) {
-    return { available: false, reason: `adapter取得失敗 ${String(e)}` };
+    return {
+      device: null,
+      info: { available: false, reason: `adapter取得失敗 ${String(e)}` },
+    };
   }
 }
 function stageReady(stage, id) {
@@ -66,36 +118,57 @@ async function session(
   wantGpu,
   stage,
   blockedStages,
-  gpuAvailable,
-  devicePolicy,
+  gpuContext,
   report = true,
 ) {
   status(`${name} を読み込み中`);
   const bytes = await asset(name),
     blocked = blockedStages.includes(stage),
-    policy = devicePolicy ?? stageWasmPolicy({ stage }),
     plans = stageBackendPlan({
       mode: wantGpu ? "auto" : "wasm",
-      webgpuAvailable: gpuAvailable,
+      webgpuAvailable: Boolean(gpuContext?.available),
       blocked,
-      forceWasm: policy.forceWasm,
     });
   let backend = plans[0],
     engine,
     attempted = false,
     reported = false,
     totalMs = 0;
-  if (policy.forceWasm) {
+  const webgpuOptions = stageWebGpuOptions({
+    stage,
+    mobile: Boolean(gpuContext?.mobile),
+  });
+  if (plans[0] === "webgpu" && Object.keys(webgpuOptions).length) {
     postMessage({
-      stagePolicy: {
+      stageConfig: {
         stage,
-        reason: policy.reason,
+        reason: `WebGPU設定 ${Object.entries(webgpuOptions)
+          .map(([key, value]) => `${key}=${value}`)
+          .join(", ")}`,
       },
     });
   }
   async function createEngine(kind) {
+    if (kind === "webgpu") {
+      return ort.InferenceSession.create(bytes, {
+        executionProviders: [
+          {
+            name: "webgpu",
+            device: gpuContext.device,
+            ...webgpuOptions,
+          },
+        ],
+      });
+    }
     return ort.InferenceSession.create(bytes, {
-      executionProviders: kind === "webgpu" ? ["webgpu"] : ["wasm"],
+      executionProviders: ["wasm"],
+      ...(gpuContext.mobile
+        ? {
+            enableCpuMemArena: false,
+            enableMemPattern: false,
+            executionMode: "sequential",
+          }
+        : {}),
     });
   }
   async function run(makeInputs) {
@@ -175,7 +248,7 @@ async function main({
   backendMode = "auto",
   blockedStages = [],
 }) {
-  const mobile = /Android|Mobile/.test(navigator.userAgent),
+  const mobile = ios || /Android|Mobile/.test(navigator.userAgent),
     cores = navigator.hardwareConcurrency || 1;
   const memory = navigator.deviceMemory;
   const isolated = self.crossOriginIsolated === true,
@@ -196,28 +269,31 @@ async function main({
   ort.env.wasm.numThreads = threads;
   ort.env.wasm.wasmPaths = new URL("./", location.href).href;
   postMessage({ effective: ort.env.wasm.numThreads });
-  const capability =
+  const gpuProbe =
     backendMode === "wasm"
-      ? { available: false, reason: "WASM固定" }
+      ? {
+          device: null,
+          info: { available: false, reason: "WASM固定" },
+        }
       : await gpuCapability();
-  postMessage({ gpuCapability: capability, backendMode });
-  const gpu = !single && backendMode !== "wasm" && capability.available;
-  const detGnnPolicy = stageWasmPolicy({
-    stage: "det-gnn",
-    ios,
+  postMessage({ gpuCapability: gpuProbe.info, backendMode });
+  const gpu =
+    !single && backendMode !== "wasm" && gpuProbe.info.available === true;
+  const gpuContext = {
+    ...gpuProbe.info,
+    device: gpuProbe.device,
+    available: gpu,
     mobile,
-    memory,
-  });
+  };
   let regions;
   if (method === "gnn") {
-    const { gnn } = await import("./gnn.js?v=webgpu4");
+    const { gnn } = await import("./gnn.js?v=webgpu5");
     regions = await gnn(
       page,
       mobile || ios,
       session,
-      gpu,
+      gpuContext,
       blockedStages,
-      detGnnPolicy,
     );
   } else {
     const det = await session(
@@ -225,7 +301,7 @@ async function main({
       gpu,
       "det-ndl",
       blockedStages,
-      capability.available,
+      gpuContext,
     );
     status("行を検出中");
     const { dets } = await det.run(() => ({
@@ -239,13 +315,7 @@ async function main({
     const vocab = JSON.parse(
         new TextDecoder().decode(await asset("vocab.json")),
       ),
-      rec = await session(
-        "sumi.onnx",
-        gpu,
-        "ctc",
-        blockedStages,
-        capability.available,
-      );
+      rec = await session("sumi.onnx", gpu, "ctc", blockedStages, gpuContext);
     let generate, arError;
     for (const [index, box] of regions.entries()) {
       status(`認識中　${index + 1} / ${regions.length}`);
@@ -272,7 +342,7 @@ async function main({
       if (tagged && !arError) {
         try {
           generate ??= await (
-            await import("./ar.js?v=webgpu4")
+            await import("./ar.js?v=webgpu5")
           ).decoder(asset, session, status);
           status(`タグ付き認識中　${index + 1} / ${regions.length}`);
           const taggedResult = await generate(out.memory, debug);

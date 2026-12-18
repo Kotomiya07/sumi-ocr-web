@@ -3,10 +3,11 @@ import {
   backendModeFromParams,
   blockedStages,
   clearStageMarker,
+  gpuRequiredLimits,
   markStageAttempt,
   stageBackendPlan,
   stageMarkerKey,
-  stageWasmPolicy,
+  stageWebGpuOptions,
 } from "./backend.js";
 
 assert.equal(backendModeFromParams(new URLSearchParams()), "auto");
@@ -28,40 +29,40 @@ assert.deepEqual(
   stageBackendPlan({ mode: "auto", webgpuAvailable: true, blocked: true }),
   ["wasm"],
 );
-for (const mode of ["auto", "webgpu", "wasm"]) {
+for (const mode of ["auto", "webgpu"]) {
   assert.deepEqual(
     stageBackendPlan({
       mode,
       webgpuAvailable: true,
-      forceWasm: true,
     }),
-    ["wasm"],
+    ["webgpu", "wasm"],
   );
 }
-assert.deepEqual(stageWasmPolicy({ stage: "det-gnn", ios: true }), {
-  forceWasm: true,
-  reason: "iPhone実機でdet-gnn検出がクラッシュ確認されたためWASM固定",
-});
-assert.equal(
-  stageWasmPolicy({
-    stage: "det-gnn",
-    mobile: true,
-    memory: 4,
-  }).forceWasm,
-  true,
+assert.deepEqual(
+  stageBackendPlan({
+    mode: "wasm",
+    webgpuAvailable: true,
+  }),
+  ["wasm"],
 );
-assert.equal(
-  stageWasmPolicy({
-    stage: "det-gnn",
-    mobile: true,
-    memory: 8,
-  }).forceWasm,
-  false,
-);
-assert.deepEqual(stageWasmPolicy({ stage: "det-gnn-char", ios: true }), {
-  forceWasm: false,
-  reason: "",
+assert.deepEqual(stageWebGpuOptions({ stage: "det-gnn", mobile: true }), {
+  storageBufferCacheMode: "lazyRelease",
+  preferredLayout: "NHWC",
 });
+assert.deepEqual(stageWebGpuOptions({ stage: "det-gnn-char", mobile: true }), {
+  storageBufferCacheMode: "lazyRelease",
+});
+assert.deepEqual(stageWebGpuOptions({ stage: "det-gnn", mobile: false }), {});
+assert.deepEqual(
+  gpuRequiredLimits({
+    maxBufferSize: 1024 * 1024 * 1024,
+    maxStorageBufferBindingSize: 256 * 1024 * 1024,
+  }),
+  {
+    maxBufferSize: 512 * 1024 * 1024,
+    maxStorageBufferBindingSize: 256 * 1024 * 1024,
+  },
+);
 
 const data = new Map();
 const storage = {

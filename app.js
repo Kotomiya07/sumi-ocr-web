@@ -36,6 +36,9 @@ if (params.get("wasmThreads") === "4") threadMode.value = "4";
 const pageCOI = window.crossOriginIsolated === true;
 function diagnostics(plan, effective, retry, capability) {
   const sw = navigator.serviceWorker;
+  const limitText = capability?.deviceLimits
+    ? ` / maxBuffer ${Math.round(capability.deviceLimits.maxBufferSize / 1048576)} MiB / maxStorage ${Math.round(capability.deviceLimits.maxStorageBufferBindingSize / 1048576)} MiB`
+    : "";
   const reason =
     effective === 1 && plan?.threads > 1
       ? "ORT が共有メモリ・WASM スレッド検査で縮退"
@@ -46,7 +49,7 @@ function diagnostics(plan, effective, retry, capability) {
     plan &&
       `iOS ${plan.ios} / 論理コア ${plan.cores} / SharedArrayBuffer ${plan.shared}`,
     plan && `WASM 要求 ${plan.threads} / ORT 初期化後 ${effective ?? "待機中"}`,
-    `WebGPU設定 ${backendSelect.value} / 能力 ${capability?.available ?? "待機中"}${capability?.reason ? `（${capability.reason}）` : ""}`,
+    `WebGPU設定 ${backendSelect.value} / 能力 ${capability?.available ?? "待機中"}${capability?.reason ? `（${capability.reason}）` : ""}${limitText}`,
     reason,
     retry && `再試行前のエラー　${retry}`,
   ]
@@ -187,7 +190,7 @@ async function recognize(file) {
     const page = ctx.getImageData(0, 0, w, h);
     function start(single, retry) {
       let plan, effective;
-      const worker = (current = new Worker("./worker.js?v=webgpu4", {
+      const worker = (current = new Worker("./worker.js?v=webgpu5", {
           type: "module",
         })),
         metrics = {},
@@ -221,10 +224,12 @@ async function recognize(file) {
           $("problem").textContent =
             `${d.stageBlocked} は${d.reason}。診断から再試行を許可できます。`;
         }
-        if (d.stagePolicy)
-          stageReasons[d.stagePolicy.stage] = d.stagePolicy.reason;
+        if (d.stageConfig)
+          stageReasons[d.stageConfig.stage] = d.stageConfig.reason;
         if (d.metric) metrics[d.metric.stage] = d.metric;
         if (d.gpuCapability) capability = d.gpuCapability;
+        if (d.gpuDeviceLost)
+          $("problem").textContent = `WebGPU device lost: ${d.gpuDeviceLost}`;
         if (d.arError)
           $("problem").textContent =
             `タグ付き認識を停止し、平文のみ続行します。${d.arError}`;

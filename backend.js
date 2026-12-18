@@ -1,4 +1,5 @@
 export const BACKEND_MODES = ["auto", "webgpu", "wasm"];
+export const MAX_GPU_BUFFER_BYTES = 512 * 1024 * 1024;
 
 export function backendModeFromParams(params) {
   if (params.get("wasm") === "1" || params.get("webgpu") === "0") return "wasm";
@@ -65,26 +66,25 @@ export function stageBackendPlan({
   return ["webgpu", "wasm"];
 }
 
-export function stageWasmPolicy({
-  stage,
-  ios = false,
-  mobile = false,
-  memory,
+export function stageWebGpuOptions({ stage, mobile = false } = {}) {
+  if (!mobile) return {};
+  const options = { storageBufferCacheMode: "lazyRelease" };
+  if (stage === "det-gnn") options.preferredLayout = "NHWC";
+  return options;
+}
+
+export function gpuRequiredLimits({
+  maxBufferSize = 0,
+  maxStorageBufferBindingSize = 0,
 } = {}) {
-  if (stage !== "det-gnn") return { forceWasm: false, reason: "" };
-  if (ios) {
-    return {
-      forceWasm: true,
-      reason: "iPhone実機でdet-gnn検出がクラッシュ確認されたためWASM固定",
-    };
-  }
-  if (mobile && !(memory >= 6)) {
-    return {
-      forceWasm: true,
-      reason: "小型モバイル端末のdet-gnn検出はWASM固定",
-    };
-  }
-  return { forceWasm: false, reason: "" };
+  return Object.fromEntries(
+    Object.entries({ maxBufferSize, maxStorageBufferBindingSize })
+      .map(([name, value]) => [
+        name,
+        Math.min(Number(value) || 0, MAX_GPU_BUFFER_BYTES),
+      ])
+      .filter(([, value]) => value > 0),
+  );
 }
 
 export function fallbackBackend(backend) {

@@ -350,7 +350,7 @@
       推論バックエンドは自動ではWebGPUを段ごとに試し、セッション作成または初回実行に失敗した段だけWASMで同じ入力を再実行します。ARは逐次デコードとPLE表参照のためWASM固定です。前回のWebGPU試行後に再読み込みされた段は安全のためWASM固定になり、「WebGPU再試行を許可」で目印を解除できます。
     </p>
     <p>
-      iPhoneと小型モバイル端末では、実機クラッシュを確認したdet-gnnの行検出だけWASM固定です。文字GNN、列順GNN、CTC認識、NDL検出のWebGPU試行はこの制限の対象外です。
+      iPhoneと小型モバイル端末でも、det-gnnの行検出を含めてWebGPUを能力ベースで試行します。検出器向けのGPUメモリ設定を使い、セッション作成または実行に失敗した段だけWASMへ戻します。クラッシュ後の再読み込みでは目印により該当段をWASM固定し、診断から明示的に再試行できます。
     </p>
     NDL Lite は右から左、<a
       href="https://github.com/Kotomiya07/kuzushiji-det-gnn"
@@ -419,5 +419,5 @@
     };
   </script>
   <script src="./coi-serviceworker.js"></script>
-  <script type="module" src="app.js?v=webgpu4"></script>
+  <script type="module" src="app.js?v=webgpu5"></script>
 </html>
