@@ -2,7 +2,7 @@ import { threadPlan } from "./threads.js";
 import * as ort from "./ort.webgpu.min.mjs";
 import { config } from "./config.js?v=b3833871";
 import { detector, boxes, line, decode } from "./pixels.js";
-import { stageBackendPlan } from "./backend.js";
+import { stageBackendPlan, stageWasmPolicy } from "./backend.js";
 const status = (message) => postMessage({ message });
 const pendingStageAcks = new Map();
 let nextStageAck = 0;
@@ -67,21 +67,32 @@ async function session(
   stage,
   blockedStages,
   gpuAvailable,
+  devicePolicy,
   report = true,
 ) {
   status(`${name} を読み込み中`);
   const bytes = await asset(name),
     blocked = blockedStages.includes(stage),
+    policy = devicePolicy ?? stageWasmPolicy({ stage }),
     plans = stageBackendPlan({
       mode: wantGpu ? "auto" : "wasm",
       webgpuAvailable: gpuAvailable,
       blocked,
+      forceWasm: policy.forceWasm,
     });
   let backend = plans[0],
     engine,
     attempted = false,
     reported = false,
     totalMs = 0;
+  if (policy.forceWasm) {
+    postMessage({
+      stagePolicy: {
+        stage,
+        reason: policy.reason,
+      },
+    });
+  }
   async function createEngine(kind) {
     return ort.InferenceSession.create(bytes, {
       executionProviders: kind === "webgpu" ? ["webgpu"] : ["wasm"],
@@ -166,6 +177,7 @@ async function main({
 }) {
   const mobile = /Android|Mobile/.test(navigator.userAgent),
     cores = navigator.hardwareConcurrency || 1;
+  const memory = navigator.deviceMemory;
   const isolated = self.crossOriginIsolated === true,
     shared = typeof SharedArrayBuffer !== "undefined";
   const [threads, reason] = threadPlan({
@@ -190,10 +202,23 @@ async function main({
       : await gpuCapability();
   postMessage({ gpuCapability: capability, backendMode });
   const gpu = !single && backendMode !== "wasm" && capability.available;
+  const detGnnPolicy = stageWasmPolicy({
+    stage: "det-gnn",
+    ios,
+    mobile,
+    memory,
+  });
   let regions;
   if (method === "gnn") {
-    const { gnn } = await import("./gnn.js?v=webgpu3");
-    regions = await gnn(page, mobile || ios, session, gpu, blockedStages);
+    const { gnn } = await import("./gnn.js?v=webgpu4");
+    regions = await gnn(
+      page,
+      mobile || ios,
+      session,
+      gpu,
+      blockedStages,
+      detGnnPolicy,
+    );
   } else {
     const det = await session(
       "ndl.onnx",
@@ -247,7 +272,7 @@ async function main({
       if (tagged && !arError) {
         try {
           generate ??= await (
-            await import("./ar.js?v=webgpu3")
+            await import("./ar.js?v=webgpu4")
           ).decoder(asset, session, status);
           status(`タグ付き認識中　${index + 1} / ${regions.length}`);
           const taggedResult = await generate(out.memory, debug);

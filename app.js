@@ -17,9 +17,16 @@ const debug = params.has("debug"),
   backendMode = backendModeFromParams(params),
   markerStorage = (() => {
     try {
-      return sessionStorage;
+      const probe = "sumi-ocr-web:marker-storage-probe";
+      localStorage.setItem(probe, "1");
+      localStorage.removeItem(probe);
+      return localStorage;
     } catch {
-      return null;
+      try {
+        return sessionStorage;
+      } catch {
+        return null;
+      }
     }
   })();
 const threadMode = $("threadMode"),
@@ -180,10 +187,11 @@ async function recognize(file) {
     const page = ctx.getImageData(0, 0, w, h);
     function start(single, retry) {
       let plan, effective;
-      const worker = (current = new Worker("./worker.js?v=webgpu3", {
+      const worker = (current = new Worker("./worker.js?v=webgpu4", {
           type: "module",
         })),
-        metrics = {};
+        metrics = {},
+        stageReasons = {};
       let capability;
       $("rows").replaceChildren();
       ctx.putImageData(page, 0, 0);
@@ -208,9 +216,13 @@ async function recognize(file) {
           clearStageMarker(markerStorage, stage);
           updateGpuRetry();
         }
-        if (d.stageBlocked)
+        if (d.stageBlocked) {
+          stageReasons[d.stageBlocked] = d.reason;
           $("problem").textContent =
-            `${d.stageBlocked} は前回のWebGPU試行後のためWASM固定です。診断から再試行を許可できます。`;
+            `${d.stageBlocked} は${d.reason}。診断から再試行を許可できます。`;
+        }
+        if (d.stagePolicy)
+          stageReasons[d.stagePolicy.stage] = d.stagePolicy.reason;
         if (d.metric) metrics[d.metric.stage] = d.metric;
         if (d.gpuCapability) capability = d.gpuCapability;
         if (d.arError)
@@ -222,7 +234,7 @@ async function recognize(file) {
         const fmt = (stage, label) => {
           const m = metrics[stage];
           return m
-            ? `${label} ${m.backend}${m.fallback ? "（GPU失敗後）" : ""} ${m.elapsed.toFixed(0)}ms`
+            ? `${label} ${m.backend}${m.fallback ? "（GPU失敗後）" : ""} ${m.elapsed.toFixed(0)}ms${stageReasons[stage] ? `（${stageReasons[stage]}）` : ""}`
             : `${label} …`;
         };
         $("runtime").textContent = [

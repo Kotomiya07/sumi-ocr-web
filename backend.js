@@ -58,9 +58,33 @@ export function stageBackendPlan({
   mode = "auto",
   webgpuAvailable = false,
   blocked = false,
+  forceWasm = false,
 } = {}) {
-  if (mode === "wasm" || blocked || !webgpuAvailable) return ["wasm"];
+  if (mode === "wasm" || blocked || forceWasm || !webgpuAvailable)
+    return ["wasm"];
   return ["webgpu", "wasm"];
+}
+
+export function stageWasmPolicy({
+  stage,
+  ios = false,
+  mobile = false,
+  memory,
+} = {}) {
+  if (stage !== "det-gnn") return { forceWasm: false, reason: "" };
+  if (ios) {
+    return {
+      forceWasm: true,
+      reason: "iPhone実機でdet-gnn検出がクラッシュ確認されたためWASM固定",
+    };
+  }
+  if (mobile && !(memory >= 6)) {
+    return {
+      forceWasm: true,
+      reason: "小型モバイル端末のdet-gnn検出はWASM固定",
+    };
+  }
+  return { forceWasm: false, reason: "" };
 }
 
 export function fallbackBackend(backend) {

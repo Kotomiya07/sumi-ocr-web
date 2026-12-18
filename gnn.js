@@ -238,9 +238,23 @@ async function detect(page, mobile, run) {
   feat.dispose();
   return { boxes, roi, newW, newH };
 }
-export async function gnn(page, mobile, session, gpu, blockedStages) {
+export async function gnn(
+  page,
+  mobile,
+  session,
+  gpu,
+  blockedStages,
+  detGnnPolicy,
+) {
   async function run(name, feeds, stage) {
-    const engine = await session(name, gpu, stage, blockedStages, gpu);
+    const engine = await session(
+      name,
+      gpu,
+      stage,
+      blockedStages,
+      gpu,
+      stage === "det-gnn" ? detGnnPolicy : undefined,
+    );
     const result = await engine.run(() =>
       Object.fromEntries(
         Object.entries(feeds).map(([key, { type, data, dims }]) => [
