@@ -238,16 +238,17 @@ async function detect(page, mobile, run) {
   feat.dispose();
   return { boxes, roi, newW, newH };
 }
-export async function gnn(page, mobile, session, gpu) {
-  async function run(name, feeds) {
-    const engine = await session(name, gpu);
-    const inputs = Object.fromEntries(
-      Object.entries(feeds).map(([key, { type, data, dims }]) => [
-        key,
-        new Tensor(type, data, dims),
-      ]),
+export async function gnn(page, mobile, session, gpu, blockedStages) {
+  async function run(name, feeds, stage) {
+    const engine = await session(name, gpu, stage, blockedStages, gpu);
+    const result = await engine.run(() =>
+      Object.fromEntries(
+        Object.entries(feeds).map(([key, { type, data, dims }]) => [
+          key,
+          new Tensor(type, data, dims),
+        ]),
+      ),
     );
-    const result = await engine.run(inputs);
     await engine.release();
     return result;
   }
@@ -256,7 +257,7 @@ export async function gnn(page, mobile, session, gpu) {
     roi: activeRoiSlice,
     newW,
     newH,
-  } = await detect(page, mobile, run);
+  } = await detect(page, mobile, (name, feeds) => run(name, feeds, "det-gnn"));
   const n = activeBoxes.length;
   function region(chain) {
     const chars = chain.map((i) => activeBoxes[i]);
@@ -289,7 +290,7 @@ export async function gnn(page, mobile, session, gpu) {
     knn_valid_f: { type: "float32", data: graph.knnValidF, dims: [n, KNN_K] },
     edge_attr: { type: "float32", data: graph.edgeAttr, dims: [n, KNN_K, 10] },
   };
-  const chars = await run("kuzushiji_char_gnn.onnx", charFeeds);
+  const chars = await run("kuzushiji_char_gnn.onnx", charFeeds, "det-gnn-char");
   const charHData = chars.char_h.data;
   const chains = RO.decodeCharChains(
     chars.next_logits.data,
@@ -315,7 +316,11 @@ export async function gnn(page, mobile, session, gpu) {
       dims: [m + 1, m + 1],
     },
   };
-  const columns = await run("kuzushiji_col_tf.onnx", colFeeds);
+  const columns = await run(
+    "kuzushiji_col_tf.onnx",
+    colFeeds,
+    "det-gnn-column",
+  );
   const order = RO.decodeColumnOrderBeam(
     columns.col_trans_logits.data,
     columns.col_order_a.data,

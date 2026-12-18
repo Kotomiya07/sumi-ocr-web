@@ -270,8 +270,17 @@
           <option value="gnn">det-gnn</option>
         </select></label
       >
+      <label
+        >推論バックエンド
+        <select id="backendMode">
+          <option value="auto">自動（WebGPU優先）</option>
+          <option value="webgpu">WebGPUを試す</option>
+          <option value="wasm">WASM固定</option>
+        </select></label
+      >
       <label><input type="checkbox" id="tagged" />タグ付き（+217 MB）</label>
-      <label>iPhone WASM
+      <label
+        >iPhone WASM
         <select id="threadMode">
           <option value="2">標準 2スレッド</option>
           <option value="4">試験 4スレッド</option>
@@ -287,7 +296,8 @@
       /></label>
       <button id="again" disabled>再実行</button
       ><button id="stop" disabled>中止</button
-      ><button id="clear">モデルを削除</button>
+      ><button id="clear">モデルを削除</button
+      ><button id="gpuRetry" disabled>WebGPU再試行を許可</button>
     </div>
   </header>
   <div class="info">
@@ -335,6 +345,9 @@
     </p>
     <p>
       画像と認識結果は端末内で処理します。行検出やタグの設定を変えたら「再実行」を押してください。結果の行にカーソルを合わせると画像上の枠が強調されます。
+    </p>
+    <p>
+      推論バックエンドは自動ではWebGPUを段ごとに試し、セッション作成または初回実行に失敗した段だけWASMで同じ入力を再実行します。ARは逐次デコードとPLE表参照のためWASM固定です。前回のWebGPU試行後に再読み込みされた段は安全のためWASM固定になり、「WebGPU再試行を許可」で目印を解除できます。
     </p>
     NDL Lite は右から左、<a
       href="https://github.com/Kotomiya07/kuzushiji-det-gnn"
@@ -403,5 +416,5 @@
     };
   </script>
   <script src="./coi-serviceworker.js"></script>
-  <script type="module" src="app.js?v=ios1"></script>
+  <script type="module" src="app.js?v=webgpu2"></script>
 </html>

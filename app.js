@@ -1,3 +1,10 @@
+import {
+  backendModeFromParams,
+  blockedStages,
+  clearStageMarker,
+  clearStageMarkers,
+  markStageAttempt,
+} from "./backend.js";
 const $ = (id) => document.getElementById(id),
   canvas = $("page"),
   ctx = canvas.getContext("2d"),
@@ -5,12 +12,22 @@ const $ = (id) => document.getElementById(id),
 const ios =
   /iPad|iPhone|iPod/.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-const force = params.get("wasm") === "1" || params.get("webgpu") === "0",
-  debug = params.has("debug");
-const threadMode = $("threadMode");
+const debug = params.has("debug"),
+  stageNames = ["det-ndl", "det-gnn", "det-gnn-char", "det-gnn-column", "ctc"],
+  backendMode = backendModeFromParams(params),
+  markerStorage = (() => {
+    try {
+      return sessionStorage;
+    } catch {
+      return null;
+    }
+  })();
+const threadMode = $("threadMode"),
+  backendSelect = $("backendMode");
+backendSelect.value = backendMode;
 if (params.get("wasmThreads") === "4") threadMode.value = "4";
 const pageCOI = window.crossOriginIsolated === true;
-function diagnostics(plan, effective, retry) {
+function diagnostics(plan, effective, retry, capability) {
   const sw = navigator.serviceWorker;
   const reason =
     effective === 1 && plan?.threads > 1
@@ -22,6 +39,7 @@ function diagnostics(plan, effective, retry) {
     plan &&
       `iOS ${plan.ios} / 論理コア ${plan.cores} / SharedArrayBuffer ${plan.shared}`,
     plan && `WASM 要求 ${plan.threads} / ORT 初期化後 ${effective ?? "待機中"}`,
+    `WebGPU設定 ${backendSelect.value} / 能力 ${capability?.available ?? "待機中"}${capability?.reason ? `（${capability.reason}）` : ""}`,
     reason,
     retry && `再試行前のエラー　${retry}`,
   ]
@@ -29,7 +47,20 @@ function diagnostics(plan, effective, retry) {
     .join("\n");
   return `COI ${pageCOI}/${plan?.isolated ?? "…"}　WASM ${effective ?? "…"} スレッド${reason ? "（" + reason + "）" : ""}`;
 }
+function readBlockedStages() {
+  return blockedStages(markerStorage, stageNames);
+}
+let current;
+function updateGpuRetry() {
+  const blocked = readBlockedStages();
+  $("gpuRetry").disabled = !blocked.length || !!current;
+  $("gpuRetry").title = blocked.length
+    ? `WASM固定中　${blocked.join(", ")}`
+    : "残っているWebGPUクラッシュ目印はありません";
+  return blocked;
+}
 $("runtime").textContent = diagnostics();
+updateGpuRetry();
 let selected;
 const sizes = () => {
   const mb =
@@ -38,12 +69,31 @@ const sizes = () => {
     `初回のモデル取得は約${mb} MBです。${selected ? "設定変更後は「再実行」を押してください。" : ""}`;
 };
 $("method").onchange = $("tagged").onchange = sizes;
+backendSelect.onchange = () => {
+  const url = new URL(location.href);
+  url.searchParams.delete("wasm");
+  url.searchParams.delete("webgpu");
+  if (backendSelect.value === "wasm") url.searchParams.set("wasm", "1");
+  if (backendSelect.value === "webgpu") url.searchParams.set("webgpu", "1");
+  history.replaceState(null, "", url);
+  $("status").textContent =
+    `WebGPU設定を変更しました。${selected ? "「再実行」で適用します。" : ""}`;
+};
+$("gpuRetry").onclick = () => {
+  clearStageMarkers(markerStorage, stageNames);
+  updateGpuRetry();
+  $("problem").textContent = "";
+  $("status").textContent = selected
+    ? "WebGPUの再試行を許可しました。「再実行」で確認できます。"
+    : "WebGPUの再試行を許可しました。";
+};
 threadMode.onchange = () => {
   const url = new URL(location.href);
   if (threadMode.value === "4") url.searchParams.set("wasmThreads", "4");
   else url.searchParams.delete("wasmThreads");
   history.replaceState(null, "", url);
-  $("status").textContent = `WASM設定を変更しました。${selected ? "「再実行」で適用します。" : ""}`;
+  $("status").textContent =
+    `WASM設定を変更しました。${selected ? "「再実行」で適用します。" : ""}`;
 };
 for (const [id, key] of [
   ["plainCopy", "plain"],
@@ -66,8 +116,7 @@ function busy(value) {
   $("method").disabled = $("tagged").disabled = value;
   $("again").disabled = value || !selected;
 }
-let current,
-  serial = 0;
+let serial = 0;
 function finish(message) {
   current?.terminate();
   current = null;
@@ -75,6 +124,7 @@ function finish(message) {
   $("status").textContent = message;
   $("stop").disabled = true;
   $("clear").disabled = false;
+  updateGpuRetry();
 }
 $("stop").onclick = () => {
   serial++;
@@ -130,37 +180,65 @@ async function recognize(file) {
     const page = ctx.getImageData(0, 0, w, h);
     function start(single, retry) {
       let plan, effective;
-      const worker = (current = new Worker("./worker.js?v=ios1", {
+      const worker = (current = new Worker("./worker.js?v=webgpu2", {
           type: "module",
         })),
-        backends = {};
+        metrics = {};
+      let capability;
       $("rows").replaceChildren();
       ctx.putImageData(page, 0, 0);
       if (debug) window.check = [];
       function fail(message) {
         if (worker !== current) return;
         worker.terminate();
-        if (
-          !single &&
-          (!ios || plan?.threads > 1) &&
-          !/HTTP|fetch/.test(message)
-        )
-          start(true, message);
+        if (!single && !/HTTP|fetch/.test(message)) start(true, message);
         else finish(message);
       }
       worker.onerror = (e) => fail(e.message || "Worker エラー");
       worker.onmessage = ({ data: d }) => {
         if (worker !== current) return;
         if (d.error) return fail(d.error);
+        if (d.stageStarting) {
+          markStageAttempt(markerStorage, d.stageStarting);
+          worker.postMessage({ stageReady: d.id });
+          updateGpuRetry();
+        }
+        if (d.stageSuccess || d.stageFailure) {
+          const stage = d.stageSuccess || d.stageFailure;
+          clearStageMarker(markerStorage, stage);
+          updateGpuRetry();
+        }
+        if (d.stageBlocked)
+          $("problem").textContent =
+            `${d.stageBlocked} は前回のWebGPU試行後のためWASM固定です。診断から再試行を許可できます。`;
+        if (d.metric) metrics[d.metric.stage] = d.metric;
+        if (d.gpuCapability) capability = d.gpuCapability;
         if (d.arError)
           $("problem").textContent =
             `タグ付き認識を停止し、平文のみ続行します。${d.arError}`;
         if (d.message) $("status").textContent = d.message;
-        if (d.name) backends[d.name] = d.backend;
         if (d.plan) plan = d.plan;
         if (d.effective) effective = d.effective;
-        $("runtime").textContent =
-          `検出 ${backends[method === "gnn" ? "kuzushiji_det_w8_dq.onnx" : "ndl.onnx"] || "…"}　認識 ${backends["sumi.onnx"] || "…"}${tagged ? `　AR ${backends["ar_step.onnx"] || "…"}` : ""}　${diagnostics(plan, effective, retry)}`;
+        const fmt = (stage, label) => {
+          const m = metrics[stage];
+          return m
+            ? `${label} ${m.backend}${m.fallback ? "（GPU失敗後）" : ""} ${m.elapsed.toFixed(0)}ms`
+            : `${label} …`;
+        };
+        $("runtime").textContent = [
+          fmt(method === "gnn" ? "det-gnn" : "det-ndl", "検出"),
+          method === "gnn" && metrics["det-gnn-char"]
+            ? fmt("det-gnn-char", "文字GNN")
+            : "",
+          method === "gnn" && metrics["det-gnn-column"]
+            ? fmt("det-gnn-column", "列順GNN")
+            : "",
+          fmt("ctc", "認識"),
+          tagged ? fmt("ar", "AR") : "",
+          diagnostics(plan, effective, retry, capability),
+        ]
+          .filter(Boolean)
+          .join("　");
         if (d.regions) {
           function draw(active) {
             ctx.putImageData(page, 0, 0);
@@ -238,9 +316,10 @@ async function recognize(file) {
         tagged,
         page,
         ios,
-        force: force || single,
         single,
         debug,
+        backendMode: single ? "wasm" : backendSelect.value,
+        blockedStages: readBlockedStages(),
         trialFour: threadMode.value === "4",
       });
     }

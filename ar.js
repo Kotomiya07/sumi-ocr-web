@@ -46,10 +46,11 @@ export async function decoder(asset, session, status) {
     status(`タグ用の埋め込み表を読み込み中 ${i + 1} / 4`);
     tables.push(new Float32Array((await asset(`ple${i}.bin`)).buffer));
   }
-  const init = await session("ar_init.onnx", false),
-    step = await session("ar_step.onnx", false);
+  const init = await session("ar_init.onnx", false, "ar", [], false, false),
+    step = await session("ar_step.onnx", false, "ar", [], false, false);
   return async function generate(memory, debug) {
-    const { cross } = await init.run({ memory });
+    const started = performance.now();
+    const { cross } = await init.run(() => ({ memory }));
     let past = new Tensor(
       "float32",
       new Float32Array(8 * 6 * 64),
@@ -62,13 +63,13 @@ export async function decoder(asset, session, status) {
     const ids = [],
       trace = debug ? [] : null;
     for (let pos = 0; pos < 512; pos++) {
-      const out = await step.run({
+      const out = await step.run(() => ({
         cur: new Tensor("int32", Int32Array.of(cur), [1, 1]),
         pos: new Tensor("int32", Int32Array.of(pos), [1]),
         cross,
         past,
         tau: lookup(tables, meta.slots, cur, p1, p2, trace),
-      });
+      }));
       past.dispose();
       past = out.present;
       p2 = p1;
@@ -87,6 +88,7 @@ export async function decoder(asset, session, status) {
       tagged: tokens.join(""),
       eos,
       balanced: balanced(tokens),
+      elapsedMs: performance.now() - started,
       ...(debug ? { arIds: ids, indices: trace } : {}),
     };
   };

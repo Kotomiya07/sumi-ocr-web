@@ -2,7 +2,10 @@ import { threadPlan } from "./threads.js";
 import * as ort from "./ort.webgpu.min.mjs";
 import { config } from "./config.js?v=b3833871";
 import { detector, boxes, line, decode } from "./pixels.js";
+import { stageBackendPlan } from "./backend.js";
 const status = (message) => postMessage({ message });
+const pendingStageAcks = new Map();
+let nextStageAck = 0;
 async function hash(data) {
   return Array.from(
     new Uint8Array(await crypto.subtle.digest("SHA-256", data)),
@@ -38,39 +41,129 @@ async function asset(name) {
   }
   throw Error(`${name} を確認できません。時間をおいて再試行してください。`);
 }
-async function session(name, gpu) {
+async function gpuCapability() {
+  if (!navigator.gpu?.requestAdapter)
+    return { available: false, reason: "WorkerでWebGPU APIが利用できません" };
+  try {
+    const adapter = await navigator.gpu.requestAdapter({
+      powerPreference: "high-performance",
+    });
+    return adapter
+      ? { available: true, reason: "adapterを取得できました" }
+      : { available: false, reason: "利用可能なWebGPU adapterがありません" };
+  } catch (e) {
+    return { available: false, reason: `adapter取得失敗 ${String(e)}` };
+  }
+}
+function stageReady(stage, id) {
+  return new Promise((resolve) => {
+    pendingStageAcks.set(id, resolve);
+    postMessage({ stageStarting: stage, id });
+  });
+}
+async function session(
+  name,
+  wantGpu,
+  stage,
+  blockedStages,
+  gpuAvailable,
+  report = true,
+) {
   status(`${name} を読み込み中`);
-  const bytes = await asset(name);
-  let engine,
-    reported = false;
-  async function run(inputs) {
+  const bytes = await asset(name),
+    blocked = blockedStages.includes(stage),
+    plans = stageBackendPlan({
+      mode: wantGpu ? "auto" : "wasm",
+      webgpuAvailable: gpuAvailable,
+      blocked,
+    });
+  let backend = plans[0],
+    engine,
+    attempted = false,
+    reported = false,
+    totalMs = 0;
+  async function createEngine(kind) {
+    return ort.InferenceSession.create(bytes.slice(), {
+      executionProviders: kind === "webgpu" ? ["webgpu"] : ["wasm"],
+    });
+  }
+  async function run(makeInputs) {
+    if (backend === "webgpu" && !attempted) {
+      attempted = true;
+      await stageReady(stage, `${stage}-${++nextStageAck}`);
+    }
+    const inputs = makeInputs(),
+      started = performance.now();
     try {
-      engine ??= await ort.InferenceSession.create(
-        gpu ? bytes.slice() : bytes,
-        {
-          executionProviders: gpu ? ["webgpu", "wasm"] : ["wasm"],
-        },
-      );
-      if (!reported) postMessage({ effective: ort.env.wasm.numThreads });
-      const out = await engine.run(inputs);
-      if (!reported) {
-        postMessage({ name, backend: gpu ? "WebGPU 優先" : "WASM" });
+      engine ??= await createEngine(backend);
+      if (!reported && backend === "wasm" && blocked) {
+        postMessage({
+          stageBlocked: stage,
+          reason: "前回のWebGPU試行後に再読み込みされたためWASM固定",
+        });
         reported = true;
       }
+      const out = await engine.run(inputs),
+        elapsed = performance.now() - started;
+      totalMs += elapsed;
+      if (backend === "webgpu" && !reported) {
+        postMessage({ stageSuccess: stage });
+        reported = true;
+      }
+      if (report) postMessage({ metric: { stage, backend, elapsed: totalMs } });
       return out;
     } catch (e) {
-      if (!gpu) throw e;
-      console.warn("WebGPU → WASM", e);
-      await engine?.release().catch(() => {});
+      if (backend !== "webgpu") throw e;
+      postMessage({
+        stageFailure: stage,
+        reason: String(e),
+      });
+      await Promise.resolve(engine?.release?.()).catch(() => {});
       engine = null;
-      gpu = false;
+      backend = "wasm";
       reported = false;
-      return run(inputs);
+      status(`${name} のWebGPUに失敗したためWASMで再実行中`);
+      const fallbackInputs = makeInputs(),
+        fallbackStarted = performance.now();
+      try {
+        engine = await createEngine("wasm");
+        const out = await engine.run(fallbackInputs),
+          elapsed = performance.now() - fallbackStarted;
+        totalMs += elapsed;
+        if (report)
+          postMessage({
+            metric: {
+              stage,
+              backend: "wasm",
+              elapsed: totalMs,
+              fallback: true,
+            },
+          });
+        return out;
+      } catch (fallbackError) {
+        throw fallbackError;
+      }
     }
   }
-  return { run, release: () => engine.release() };
+  return {
+    run,
+    release: async () => {
+      await Promise.resolve(engine?.release?.()).catch(() => {});
+      engine = null;
+    },
+  };
 }
-async function main({ page, ios, force, single, debug, method, tagged, trialFour }) {
+async function main({
+  page,
+  ios,
+  single,
+  debug,
+  method,
+  tagged,
+  trialFour,
+  backendMode = "auto",
+  blockedStages = [],
+}) {
   const mobile = /Android|Mobile/.test(navigator.userAgent),
     cores = navigator.hardwareConcurrency || 1;
   const isolated = self.crossOriginIsolated === true,
@@ -87,21 +180,32 @@ async function main({ page, ios, force, single, debug, method, tagged, trialFour
     trialFour,
   });
   postMessage({ plan: { threads, reason, isolated, shared, cores, ios } });
-  // ORT also tests SAB messaging and WASM atomic instructions at initialization.
   if (threads > 1) ort.env.wasm.initTimeout = 20000;
   ort.env.wasm.numThreads = threads;
   ort.env.wasm.wasmPaths = new URL("./", location.href).href;
-  const gpu = !ios && !force && !!navigator.gpu;
+  postMessage({ effective: ort.env.wasm.numThreads });
+  const capability =
+    backendMode === "wasm"
+      ? { available: false, reason: "WASM固定" }
+      : await gpuCapability();
+  postMessage({ gpuCapability: capability, backendMode });
+  const gpu = !single && backendMode !== "wasm" && capability.available;
   let regions;
   if (method === "gnn") {
-    const { gnn } = await import("./gnn.js?v=pad1");
-    regions = await gnn(page, mobile || ios, session, gpu);
+    const { gnn } = await import("./gnn.js?v=webgpu2");
+    regions = await gnn(page, mobile || ios, session, gpu, blockedStages);
   } else {
-    const det = await session("ndl.onnx", gpu);
+    const det = await session(
+      "ndl.onnx",
+      gpu,
+      "det-ndl",
+      blockedStages,
+      capability.available,
+    );
     status("行を検出中");
-    const { dets } = await det.run({
+    const { dets } = await det.run(() => ({
       input: new ort.Tensor("float32", detector(page), [1, 3, 1024, 1024]),
-    });
+    }));
     regions = boxes(dets.data, page.width, page.height);
     await det.release();
   }
@@ -110,7 +214,13 @@ async function main({ page, ios, force, single, debug, method, tagged, trialFour
     const vocab = JSON.parse(
         new TextDecoder().decode(await asset("vocab.json")),
       ),
-      rec = await session("sumi.onnx", gpu);
+      rec = await session(
+        "sumi.onnx",
+        gpu,
+        "ctc",
+        blockedStages,
+        capability.available,
+      );
     let generate, arError;
     for (const [index, box] of regions.entries()) {
       status(`認識中　${index + 1} / ${regions.length}`);
@@ -124,10 +234,10 @@ async function main({ page, ios, force, single, debug, method, tagged, trialFour
         continue;
       }
       const { W, image, pixels } = crop;
-      const out = await rec.run({
+      const out = await rec.run(() => ({
         images: new ort.Tensor("float32", image, [1, 1, 96, W]),
         widths: new ort.Tensor("int64", BigInt64Array.of(BigInt(W)), [1]),
-      });
+      }));
       const ids = Array.from(out.ids.data.slice(0, out.lengths.data[0]));
       postMessage({
         index,
@@ -137,10 +247,18 @@ async function main({ page, ios, force, single, debug, method, tagged, trialFour
       if (tagged && !arError) {
         try {
           generate ??= await (
-            await import("./ar.js")
+            await import("./ar.js?v=webgpu2")
           ).decoder(asset, session, status);
           status(`タグ付き認識中　${index + 1} / ${regions.length}`);
-          postMessage({ index, ...(await generate(out.memory, debug)) });
+          const taggedResult = await generate(out.memory, debug);
+          postMessage({ index, ...taggedResult });
+          postMessage({
+            metric: {
+              stage: "ar",
+              backend: "wasm",
+              elapsed: taggedResult.elapsedMs,
+            },
+          });
         } catch (e) {
           arError = String(e);
           postMessage({ arError });
@@ -152,4 +270,12 @@ async function main({ page, ios, force, single, debug, method, tagged, trialFour
   }
   postMessage({ done: true, count: regions.length });
 }
-onmessage = (e) => main(e.data).catch((e) => postMessage({ error: String(e) }));
+onmessage = (e) => {
+  const data = e.data;
+  if (data.stageReady) {
+    pendingStageAcks.get(data.stageReady)?.();
+    pendingStageAcks.delete(data.stageReady);
+    return;
+  }
+  main(data).catch((e) => postMessage({ error: String(e) }));
+};
