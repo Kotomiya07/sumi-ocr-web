@@ -300,10 +300,12 @@ async function main({
   if (threads > 1) ort.env.wasm.initTimeout = 20000;
   ort.env.wasm.numThreads = threads;
   ort.env.wasm.wasmPaths = {
-    mjs: new URL("./ort-wasm-simd-threaded.jsep.v1.31.1.mjs", location.href)
+    mjs: new URL("./ort-wasm-simd-threaded.asyncify.v1.31.1.mjs", location.href)
       .href,
-    wasm: new URL("./ort-wasm-simd-threaded.jsep.v1.31.1.wasm", location.href)
-      .href,
+    wasm: new URL(
+      "./ort-wasm-simd-threaded.asyncify.v1.31.1.wasm",
+      location.href,
+    ).href,
   };
   postMessage({ effective: ort.env.wasm.numThreads });
   const gpuProbe =
@@ -323,7 +325,7 @@ async function main({
   };
   let regions;
   if (method === "gnn") {
-    const { gnn } = await import("./gnn.js?v=webgpu7-ort1311");
+    const { gnn } = await import("./gnn.js?v=webgpu8-ort1311");
     regions = await gnn(
       page,
       mobile || ios,
@@ -378,7 +380,7 @@ async function main({
       if (tagged && !arError) {
         try {
           generate ??= await (
-            await import("./ar.js?v=webgpu7-ort1311")
+            await import("./ar.js?v=webgpu8-ort1311")
           ).decoder(asset, session, status);
           status(`タグ付き認識中　${index + 1} / ${regions.length}`);
           const taggedResult = await generate(out.memory, debug);
